@@ -1,0 +1,47 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Files for the ART/DALVIK VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+/build
+/app/build
+.gradle
+/.gradle
+/captures
+.externalNativeBuild
+.cxx
+
+# Android Studio / IntelliJ IDEA
+*.iml
+.idea/caches
+.idea/libraries
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+.idea/shelf
+.idea/tasks.xml
+.idea/dictionaries
+
+# Local configuration file (contains local SDK paths)
+local.properties
+
+# Secrets, Firebase & Private Keys (DO NOT PUSH TO GITHUB)
+app/google-services.json
+google-services.json
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+
+# OS generated files
+.DS_Store
+Thumbs.db
