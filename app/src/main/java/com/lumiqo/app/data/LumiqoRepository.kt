@@ -24,6 +24,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.tasks.await
 import com.lumiqo.app.data.local.LumiqoDatabase
 import com.lumiqo.app.data.local.NotificationEntity
 import com.lumiqo.app.data.local.toEntity
@@ -32,6 +33,7 @@ import com.lumiqo.app.model.Notification
 import com.lumiqo.app.model.PdfFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -128,6 +130,12 @@ object LumiqoRepository {
     private val _customSaveUri = MutableStateFlow("")
     val customSaveUri = _customSaveUri.asStateFlow()
 
+    @Volatile
+    private var initialized = false
+
+    private var settingsJob: Job? = null
+    private var legacySyncJob: Job? = null
+
     // Notification flows from Room DB
     val notificationsFlow: Flow<List<Notification>> by lazy {
         database.notificationDao().getAllNotifications().map { list -> list.map { it.toModel() } }
@@ -145,6 +153,11 @@ object LumiqoRepository {
     val cacheSizeMb = mutableStateOf(45.6)
 
     fun init(context: Context) {
+        // Guard against double-init: launching duplicate collectors would leak
+        // memory and re-register the MediaStore content observer.
+        if (initialized) return
+        initialized = true
+
         appContext = context.applicationContext
         database = LumiqoDatabase.getDatabase(appContext)
         registerObserver(appContext)
@@ -178,8 +191,10 @@ object LumiqoRepository {
             }
         }
 
-        // Load settings status
-        repositoryScope.launch {
+        // Load settings status. DataStore.data is a hot, never-completing flow;
+        // collecting it for the lifetime of the process is the intended usage.
+        // The collector is tracked so it can be cancelled via shutdown().
+        settingsJob = repositoryScope.launch {
             appContext.dataStore.data.collect { prefs ->
                 _isPremium.value = prefs[PREMIUM_KEY] ?: false
                 _dailyGoalMinutes.value = prefs[DAILY_GOAL_KEY] ?: 30
@@ -212,7 +227,7 @@ object LumiqoRepository {
         }
 
         // Sync the legacy lists with the database
-        repositoryScope.launch {
+        legacySyncJob = repositoryScope.launch {
             allFilesFlow.collect { list ->
                 withContext(Dispatchers.Main) {
                     files.clear()
@@ -220,6 +235,17 @@ object LumiqoRepository {
                 }
             }
         }
+    }
+
+    /**
+     * Shuts down long-running collectors started by [init]. Safe to call
+     * multiple times; useful for tests and process cleanup.
+     */
+    fun shutdown() {
+        settingsJob?.cancel()
+        legacySyncJob?.cancel()
+        settingsJob = null
+        legacySyncJob = null
     }
 
     fun setPremium(enabled: Boolean) {
@@ -350,41 +376,41 @@ object LumiqoRepository {
     }
 
     fun syncNotificationsFromFirestore() {
+        // Use the coroutine-aware await() instead of nesting an
+        // addOnlistener inside a launch. The callback form leaks the
+        // listener and re-fires on every invocation.
         repositoryScope.launch {
             try {
-                FirebaseFirestore.getInstance()
+                val snapshot = com.google.firebase.firestore.FirebaseFirestore.getInstance()
                     .collection("notifications")
                     .limit(50)
                     .get()
-                    .addOnSuccessListener { snapshot ->
-                        if (snapshot != null && !snapshot.isEmpty) {
-                            val remoteEntities = snapshot.documents.mapNotNull { doc ->
-                                val id = doc.getString("notificationId") ?: doc.id
-                                val title = doc.getString("title") ?: return@mapNotNull null
-                                val message = doc.getString("message") ?: doc.getString("body") ?: ""
-                                val type = doc.getString("type") ?: "Info"
-                                val route = doc.getString("route")
-                                val timestampMs = doc.getLong("timestampMs") 
-                                    ?: doc.getTimestamp("createdAt")?.toDate()?.time 
-                                    ?: System.currentTimeMillis()
+                    .await()
 
-                                NotificationEntity(
-                                    id = id,
-                                    title = title,
-                                    message = message,
-                                    timestampMs = timestampMs,
-                                    type = type,
-                                    isRead = false,
-                                    route = route
-                                )
-                            }
-                            if (remoteEntities.isNotEmpty()) {
-                                repositoryScope.launch {
-                                    database.notificationDao().insertNotifications(remoteEntities)
-                                }
-                            }
-                        }
-                    }
+                val remoteEntities = snapshot.documents.mapNotNull { doc ->
+                    val id = doc.getString("notificationId") ?: doc.id
+                    val title = doc.getString("title") ?: return@mapNotNull null
+                    val message = doc.getString("message") ?: doc.getString("body") ?: ""
+                    val type = doc.getString("type") ?: "Info"
+                    val route = doc.getString("route")
+                    val timestampMs = doc.getLong("timestampMs")
+                        ?: doc.getTimestamp("createdAt")?.toDate()?.time
+                        ?: System.currentTimeMillis()
+
+                    NotificationEntity(
+                        id = id,
+                        title = title,
+                        message = message,
+                        timestampMs = timestampMs,
+                        type = type,
+                        isRead = false,
+                        route = route
+                    )
+                }
+
+                if (remoteEntities.isNotEmpty()) {
+                    database.notificationDao().insertNotifications(remoteEntities)
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
             }

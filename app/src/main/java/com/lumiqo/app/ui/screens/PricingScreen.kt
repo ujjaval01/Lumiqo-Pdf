@@ -46,7 +46,7 @@ import com.lumiqo.app.ui.theme.LumiqoPurpleLight
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PricingScreen(onBack: () -> Unit) {
+fun PricingScreen(onBack: () -> Unit, onPurchase: () -> Unit = {}) {
     val scrollState = rememberScrollState()
 
     Scaffold(
@@ -75,14 +75,15 @@ fun PricingScreen(onBack: () -> Unit) {
                         .padding(horizontal = 20.dp, vertical = 16.dp)
                 ) {
                     Button(
-                        onClick = { onBack() },
+                        onClick = { onPurchase() },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = LumiqoPurple),
-                        shape = RoundedCornerShape(16.dp)
+                        shape = RoundedCornerShape(16.dp),
+                        enabled = true
                     ) {
-                        Text("Notify Me on Launch", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("Upgrade Now", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

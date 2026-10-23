@@ -41,12 +41,15 @@ import com.lumiqo.app.ui.screens.NotificationScreen
 import com.lumiqo.app.ui.screens.PermissionScreen
 import com.lumiqo.app.ui.screens.PricingScreen
 import com.lumiqo.app.ui.screens.ReaderScreen
+import com.lumiqo.app.ui.screens.ScanScreen
 import com.lumiqo.app.ui.screens.SettingsScreen
 import com.lumiqo.app.ui.screens.SplashScreen
 import com.lumiqo.app.ui.screens.ToolsScreen
 import com.lumiqo.app.ui.theme.LumiqoTheme
+import com.razorpay.Checkout
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -101,6 +104,71 @@ class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
         val msg = "Payment Failed ($errorCode): $response"
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         Log.e("LumiqoPayment", "Error Data: ${paymentData?.data}")
+    }
+
+    /**
+     * Opens the Razorpay checkout sheet for a Lumiqo Premium purchase.
+     *
+     * The key id is injected via BuildConfig.RAZORPAY_KEY_ID from
+     * gradle.properties. When it is blank the sheet is never opened and the
+     * user is shown a toast instead — this prevents a silent no-op purchase.
+     *
+     * NOTE: In production the order must be created server-side and the
+     * payment signature verified on your backend before granting access.
+     * Granting premium here is a client-side demo fallback only.
+     */
+    fun startPremiumCheckout() {
+        val keyId = BuildConfig.RAZORPAY_KEY_ID
+        if (keyId.isNullOrBlank()) {
+            Toast.makeText(
+                this,
+                "Payments are not configured yet. Please try again later.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        // Checkout is a singleton-style SDK object; it has no contextual constructor.
+        val co = Checkout()
+        co.setKeyID(keyId)
+
+        val order = JSONObject().apply {
+            put("amount", 29900) // ₹299.00 in paise
+            put("currency", "INR")
+            put("receipt", "lumiqo_premium_${UUID.randomUUID()}")
+            put("notes", JSONObject().apply {
+                put("product", "Lumiqo Premium")
+                put("description", "Unlocks all advanced PDF tools")
+            })
+        }
+
+        val listener = object : PaymentResultWithDataListener {
+            override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
+                val msg = "Payment Successful: $razorpayPaymentId"
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                Log.d("LumiqoPayment", "Payment ID: ${paymentData?.paymentId}")
+                Log.d("LumiqoPayment", "Signature: ${paymentData?.signature}")
+                // Grant Premium access
+                LumiqoRepository.setPremium(true)
+            }
+
+            override fun onPaymentError(errorCode: Int, response: String?, paymentData: PaymentData?) {
+                val msg = "Payment Failed ($errorCode): $response"
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                Log.e("LumiqoPayment", "Error Data: ${paymentData?.data}")
+            }
+        }
+
+        try {
+            // Checkout.open takes (Activity, JSONObject). The result callback is
+            // delivered to the Activity that opens the sheet — MainActivity already
+            // implements PaymentResultWithDataListener, so no separate listener is
+            // passed here.
+            co.open(this@MainActivity, order)
+        } catch (e: Exception) {
+            Log.e("LumiqoPayment", "Checkout failed", e)
+            Toast.makeText(this, "Unable to open payment screen.", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
@@ -207,13 +275,28 @@ private fun LumiqoNavHost(
             )
         }
         composable(Dest.Notifications.route) {
-            NotificationScreen(onBack = { navController.popBackStack() })
+            NotificationScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateRoute = { route ->
+                    try {
+                        navController.navigate(route)
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+            )
         }
         composable(Dest.Favorites.route) {
             LibraryScreen(
                 onFileClick = { id -> navController.navigate(Dest.Reader.build(id)) },
                 onAddClick = onAddFile,
                 initialTab = "FAVORITES"
+            )
+        }
+        composable(Dest.Scan.route) {
+            ScanScreen(
+                onOpenInReader = { fileId -> navController.navigate(Dest.Reader.build(fileId)) },
+                onViewInLibrary = { navController.navigate(Dest.Library.route) }
             )
         }
         composable(Dest.Library.route) {
@@ -230,7 +313,11 @@ private fun LumiqoNavHost(
             )
         }
         composable(Dest.Pricing.route) {
-            PricingScreen(onBack = { navController.popBackStack() })
+            val pricingContext = LocalContext.current
+            PricingScreen(
+                onBack = { navController.popBackStack() },
+                onPurchase = { (pricingContext as? MainActivity)?.startPremiumCheckout() }
+            )
         }
         composable(Dest.Settings.route) {
             SettingsScreen(onAboutClick = { navController.navigate(Dest.About.route) })

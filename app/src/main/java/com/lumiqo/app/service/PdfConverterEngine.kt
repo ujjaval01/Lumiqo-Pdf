@@ -86,7 +86,7 @@ object PdfConverterEngine {
     ): Uri? = withContext(Dispatchers.IO) {
         try {
             val pdfDoc = PdfDocument()
-            
+
             // Standard Page Dimensions in Points (72 points per inch)
             val (pageWidth, pageHeight) = when (pageSize) {
                 "Letter" -> 612 to 792
@@ -94,19 +94,26 @@ object PdfConverterEngine {
                 else -> 595 to 842 // A4
             }
 
+            // Convert the dp margin into PDF points. A4/Letter page sizes above are in
+            // points (72/inch), while marginDp is in Android dp. Multiplying by the
+            // display density gives the equivalent point value; otherwise margins scale
+            // with screen density and can exceed the page on high-density devices.
+            val density = context.resources.displayMetrics.density
+            val margin = (marginDp * density).toInt().coerceAtLeast(0)
+
             imageUris.forEachIndexed { index, imgUri ->
                 context.contentResolver.openInputStream(imgUri)?.use { stream ->
                     val bitmap = BitmapFactory.decodeStream(stream)
                     if (bitmap != null) {
                         val pWidth = if (pageWidth == 0) bitmap.width else pageWidth
                         val pHeight = if (pageHeight == 0) bitmap.height else pageHeight
-                        
+
                         val pageInfo = PdfDocument.PageInfo.Builder(pWidth, pHeight, index + 1).create()
                         val page = pdfDoc.startPage(pageInfo)
                         val canvas = page.canvas
 
-                        val availW = pWidth - (marginDp * 2)
-                        val availH = pHeight - (marginDp * 2)
+                        val availW = (pWidth - (margin * 2)).toInt().coerceAtLeast(1)
+                        val availH = (pHeight - (margin * 2)).toInt().coerceAtLeast(1)
 
                         val srcW = bitmap.width.toFloat()
                         val srcH = bitmap.height.toFloat()
@@ -114,8 +121,8 @@ object PdfConverterEngine {
 
                         val drawW = srcW * scale
                         val drawH = srcH * scale
-                        val left = marginDp + (availW - drawW) / 2f
-                        val top = marginDp + (availH - drawH) / 2f
+                        val left = margin + (availW - drawW) / 2f
+                        val top = margin + (availH - drawH) / 2f
 
                         val dstRect = RectF(left, top, left + drawW, top + drawH)
                         canvas.drawBitmap(bitmap, null, dstRect, null)
@@ -744,8 +751,12 @@ object PdfConverterEngine {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 val pdDoc = PDDocument.load(inputStream)
                 val totalPages = pdDoc.numberOfPages
-                val stripper = PDFTextStripper()
+                // PDFTextStripper is stateful: a single instance cannot be safely
+                // reused across multiple getText() calls with mutated start/end page
+                // bounds. Create a fresh stripper per page so each extraction is
+                // independent and correct.
                 for (page in 1..totalPages) {
+                    val stripper = PDFTextStripper()
                     stripper.startPage = page
                     stripper.endPage = page
                     val text = stripper.getText(pdDoc)
