@@ -1,47 +1,65 @@
+# ==========================================
+# Lumiqo Android App - GitHub .gitignore
+# ==========================================
+
 # Built application files
 *.apk
 *.aar
 *.ap_
 *.aab
-
-# Files for the ART/DALVIK VM
 *.dex
-
-# Java class files
 *.class
 
-# Generated files
+# Gradle & Build Output
 /build
 /app/build
+build/
+*/build/
 .gradle
 /.gradle
 /captures
 .externalNativeBuild
 .cxx
 
-# Android Studio / IntelliJ IDEA
-*.iml
-.idea/caches
-.idea/libraries
-.idea/modules.xml
-.idea/workspace.xml
-.idea/navEditor.xml
-.idea/assetWizardSettings.xml
-.idea/shelf
-.idea/tasks.xml
-.idea/dictionaries
+# Kotlin Caches
+.kotlin/
+/.kotlin
+.kotlin-app/
 
-# Local configuration file (contains local SDK paths)
+# Android Studio & IntelliJ IDEA
+*.iml
+*.ipr
+*.iws
+.idea/
+!.idea/codeStyles/
+
+# Local SDK & Environment Configurations
 local.properties
 
-# Secrets, Firebase & Private Keys (DO NOT PUSH TO GITHUB)
+# Secrets, Private Keys & Credentials (DO NOT COMMIT TO GITHUB)
 app/google-services.json
 google-services.json
+GoogleService-Info.plist
 *.jks
 *.keystore
 keystore.properties
 secrets.properties
+private.properties
 
-# OS generated files
+# OS & System Generated Files
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
+
+# Temporary & Log Files
+*.log
+*.tmp
+*.bak
+*.swp
+
+# IDE AI Artifacts
+.artifacts/

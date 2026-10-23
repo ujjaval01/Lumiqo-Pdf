@@ -209,10 +209,18 @@ private fun LumiqoNavHost(
         composable(Dest.Notifications.route) {
             NotificationScreen(onBack = { navController.popBackStack() })
         }
+        composable(Dest.Favorites.route) {
+            LibraryScreen(
+                onFileClick = { id -> navController.navigate(Dest.Reader.build(id)) },
+                onAddClick = onAddFile,
+                initialTab = "FAVORITES"
+            )
+        }
         composable(Dest.Library.route) {
             LibraryScreen(
                 onFileClick = { id -> navController.navigate(Dest.Reader.build(id)) },
-                onAddClick = onAddFile
+                onAddClick = onAddFile,
+                initialTab = "ALL"
             )
         }
         composable(Dest.Tools.route) {

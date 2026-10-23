@@ -150,9 +150,9 @@ object PdfConverterEngine {
         outputFileName: String = "Converted_${System.currentTimeMillis()}.docx"
     ): File? = withContext(Dispatchers.IO) {
         try {
-            val extractedText = extractTextFromPdf(context, uri)
+            val pages = extractTextPerPage(context, uri)
             val docxFile = File(context.cacheDir, outputFileName)
-            createDocxZipFile(extractedText, docxFile)
+            createDocxZipFile(pages, docxFile)
             saveFileToPublicFolder(context, docxFile, outputFileName, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             docxFile
         } catch (e: Exception) {
@@ -170,10 +170,22 @@ object PdfConverterEngine {
         try {
             val extractedText = extractTextFromPdf(context, uri)
             val lines = extractedText.lines().filter { it.isNotBlank() }
-            val rows = lines.map { line ->
-                line.split("\\s{2,}|\t".toRegex()).filter { it.isNotBlank() }
+            val rows = mutableListOf<List<String>>()
+            lines.forEach { line ->
+                val cells = when {
+                    line.contains('\t') -> line.split('\t').map { it.trim() }
+                    line.contains('|') -> line.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                    line.contains(',') && line.count { it == ',' } >= 2 -> line.split(',').map { it.trim() }
+                    else -> line.split("\\s{2,}".toRegex()).map { it.trim() }
+                }.filter { it.isNotEmpty() }
+                if (cells.isNotEmpty()) {
+                    rows.add(cells)
+                }
             }
-            
+            if (rows.isEmpty()) {
+                rows.add(listOf("No table data found in PDF"))
+            }
+
             val xlsxFile = File(context.cacheDir, outputFileName)
             createXlsxZipFile(rows, xlsxFile)
             saveFileToPublicFolder(context, xlsxFile, outputFileName, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -193,12 +205,20 @@ object PdfConverterEngine {
     ): File? = withContext(Dispatchers.IO) {
         try {
             val pptxFile = File(context.cacheDir, outputFileName)
+            var totalPages = 0
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    totalPages = renderer.pageCount
+                }
+            }
+            if (totalPages == 0) totalPages = 1
+
             if (mode == "Visual") {
-                val pageImages = convertPdfToImages(context, uri, listOf(1, 2, 3, 4, 5), "PNG", dpi = 120, quality = 85)
+                val pageNumbers = (1..totalPages).toList()
+                val pageImages = convertPdfToImages(context, uri, pageNumbers, "PNG", dpi = 150, quality = 90)
                 createPptxZipFileFromImages(pageImages, pptxFile)
             } else {
-                val text = extractTextFromPdf(context, uri)
-                val slideTexts = text.split("\n\n").filter { it.isNotBlank() }
+                val slideTexts = extractTextPerPage(context, uri)
                 createPptxZipFileFromText(slideTexts, pptxFile)
             }
             saveFileToPublicFolder(context, pptxFile, outputFileName, "application/vnd.openxmlformats-officedocument.presentationml.presentation")
@@ -335,7 +355,7 @@ object PdfConverterEngine {
     }
 
     // Creates genuine DOCX OOXML ZIP archive
-    private fun createDocxZipFile(text: String, outputFile: File) {
+    private fun createDocxZipFile(pages: List<String>, outputFile: File) {
         val zipOut = ZipOutputStream(FileOutputStream(outputFile))
         
         val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -352,10 +372,24 @@ object PdfConverterEngine {
 
         val documentXml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>""")
-            text.lines().forEach { line ->
-                if (line.isNotBlank()) {
-                    append("<w:p><w:r><w:t>${line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</w:t></w:r></w:p>")
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>""")
+            pages.forEachIndexed { pageIdx, pageText ->
+                if (pageIdx > 0) {
+                    append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>")
+                }
+                val lines = pageText.lines()
+                lines.forEach { rawLine ->
+                    val line = rawLine.trim()
+                    if (line.isNotEmpty()) {
+                        val clean = escapeXml(line)
+                        val isHeading = line.length < 50 && (line == line.uppercase() || !line.endsWith("."))
+                        if (isHeading) {
+                            append("<w:p><w:pPr><w:spacing w:before=\"240\" w:after=\"120\"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val=\"28\"/><w:color w:val=\"1F497D\"/></w:rPr><w:t xml:space=\"preserve\">$clean</w:t></w:r></w:p>")
+                        } else {
+                            append("<w:p><w:pPr><w:spacing w:after=\"120\"/></w:pPr><w:r><w:rPr><w:sz w:val=\"22\"/></w:rPr><w:t xml:space=\"preserve\">$clean</w:t></w:r></w:p>")
+                        }
+                    }
                 }
             }
             append("</w:body></w:document>")
@@ -395,16 +429,40 @@ object PdfConverterEngine {
   <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
 </workbook>"""
 
+        // Calculate column widths
+        val colWidths = mutableMapOf<Int, Int>()
+        rows.forEach { row ->
+            row.forEachIndexed { cIndex, cellVal ->
+                val current = colWidths.getOrDefault(cIndex, 12)
+                colWidths[cIndex] = maxOf(current, cellVal.length + 4)
+            }
+        }
+
         val sheetXml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>""")
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+            if (colWidths.isNotEmpty()) {
+                append("<cols>")
+                colWidths.toSortedMap().forEach { (colIdx, width) ->
+                    val colNum = colIdx + 1
+                    val w = width.coerceIn(12, 60)
+                    append("<col min=\"$colNum\" max=\"$colNum\" width=\"$w\" customWidth=\"1\"/>")
+                }
+                append("</cols>")
+            }
+            append("<sheetData>")
             rows.forEachIndexed { rIndex, row ->
                 append("<row r=\"${rIndex + 1}\">")
                 row.forEachIndexed { cIndex, cellVal ->
-                    val colLetter = ('A' + (cIndex % 26)).toString()
+                    val colLetter = getExcelColumnName(cIndex)
                     val cellRef = "$colLetter${rIndex + 1}"
-                    val cleanVal = cellVal.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                    append("<c r=\"$cellRef\" t=\"inlineStr\"><is><t>$cleanVal</t></is></c>")
+                    val isNumber = cellVal.matches("-?\\d+(\\.\\d+)?".toRegex())
+                    if (isNumber) {
+                        append("<c r=\"$cellRef\"><v>$cellVal</v></c>")
+                    } else {
+                        val cleanVal = escapeXml(cellVal)
+                        append("<c r=\"$cellRef\" t=\"inlineStr\"><is><t xml:space=\"preserve\">$cleanVal</t></is></c>")
+                    }
                 }
                 append("</row>")
             }
@@ -420,36 +478,291 @@ object PdfConverterEngine {
         zipOut.close()
     }
 
-    // Creates genuine PPTX OOXML ZIP archive
+    // Creates genuine PPTX OOXML ZIP archive with slide images
     private fun createPptxZipFileFromImages(imageFiles: List<File>, outputFile: File) {
         val zipOut = ZipOutputStream(FileOutputStream(outputFile))
+        val slideCount = imageFiles.size.coerceAtLeast(1)
 
-        val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        val contentTypes = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
-</Types>"""
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpeg" ContentType="image/jpeg"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>""")
+            for (i in 1..slideCount) {
+                append("\n  <Override PartName=\"/ppt/slides/slide$i.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>")
+            }
+            append("\n</Types>")
+        }
 
         val rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
 </Relationships>"""
 
-        val presentationXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+        val presRels = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+            for (i in 1..slideCount) {
+                append("\n  <Relationship Id=\"rId$i\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide$i.xml\"/>")
+            }
+            append("\n</Relationships>")
+        }
+
+        val presentationXml = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldMasterIdLst/>
+  <p:sldIdLst>""")
+            for (i in 1..slideCount) {
+                append("\n    <p:sldId id=\"${255 + i}\" r:id=\"rId$i\"/>")
+            }
+            append("""
+  </p:sldIdLst>
   <p:sldSz cx="9144000" cy="6858000"/>
-</p:presentation>"""
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>""")
+        }
 
         writeZipEntry(zipOut, "[Content_Types].xml", contentTypes)
         writeZipEntry(zipOut, "_rels/.rels", rels)
+        writeZipEntry(zipOut, "ppt/_rels/presentation.xml.rels", presRels)
         writeZipEntry(zipOut, "ppt/presentation.xml", presentationXml)
+
+        // Write each slide and its image
+        imageFiles.forEachIndexed { index, imgFile ->
+            val slideIdx = index + 1
+            val slideRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image$slideIdx.png"/>
+</Relationships>"""
+
+            val slideXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+       xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr>
+        <p:cNvPr id="1" name=""/>
+        <p:cNvGrpSpPr/>
+        <p:nvPr/>
+      </p:nvGrpSpPr>
+      <p:grpSpPr>
+        <a:xfrm>
+          <a:off x="0" y="0"/>
+          <a:ext cx="0" cy="0"/>
+          <a:chOff x="0" y="0"/>
+          <a:chExt cx="0" cy="0"/>
+        </a:xfrm>
+      </p:grpSpPr>
+      <p:pic>
+        <p:nvPicPr>
+          <p:cNvPr id="2" name="Slide Image $slideIdx"/>
+          <p:cNvPicPr>
+            <a:picLocks noChangeAspect="1"/>
+          </p:cNvPicPr>
+          <p:nvPr/>
+        </p:nvPicPr>
+        <p:blipFill>
+          <a:blip r:embed="rId1"/>
+          <a:stretch>
+            <a:fillRect/>
+          </a:stretch>
+        </p:blipFill>
+        <p:spPr>
+          <a:xfrm>
+            <a:off x="0" y="0"/>
+            <a:ext cx="9144000" cy="6858000"/>
+          </a:xfrm>
+          <a:prstGeom prst="rect">
+            <a:avLst/>
+          </a:prstGeom>
+        </p:spPr>
+      </p:pic>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr>
+    <a:masterClrMapping/>
+  </p:clrMapOvr>
+</p:sld>"""
+
+            writeZipEntry(zipOut, "ppt/slides/_rels/slide$slideIdx.xml.rels", slideRels)
+            writeZipEntry(zipOut, "ppt/slides/slide$slideIdx.xml", slideXml)
+            writeZipFileEntry(zipOut, "ppt/media/image$slideIdx.png", imgFile)
+        }
 
         zipOut.close()
     }
 
     private fun createPptxZipFileFromText(slides: List<String>, outputFile: File) {
-        createPptxZipFileFromImages(emptyList(), outputFile)
+        val zipOut = ZipOutputStream(FileOutputStream(outputFile))
+        val slideCount = slides.size.coerceAtLeast(1)
+
+        val contentTypes = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>""")
+            for (i in 1..slideCount) {
+                append("\n  <Override PartName=\"/ppt/slides/slide$i.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>")
+            }
+            append("\n</Types>")
+        }
+
+        val rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>"""
+
+        val presRels = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+            for (i in 1..slideCount) {
+                append("\n  <Relationship Id=\"rId$i\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide$i.xml\"/>")
+            }
+            append("\n</Relationships>")
+        }
+
+        val presentationXml = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldMasterIdLst/>
+  <p:sldIdLst>""")
+            for (i in 1..slideCount) {
+                append("\n    <p:sldId id=\"${255 + i}\" r:id=\"rId$i\"/>")
+            }
+            append("""
+  </p:sldIdLst>
+  <p:sldSz cx="9144000" cy="6858000"/>
+  <p:notesSz cx="6858000" cy="9144000"/>
+</p:presentation>""")
+        }
+
+        writeZipEntry(zipOut, "[Content_Types].xml", contentTypes)
+        writeZipEntry(zipOut, "_rels/.rels", rels)
+        writeZipEntry(zipOut, "ppt/_rels/presentation.xml.rels", presRels)
+        writeZipEntry(zipOut, "ppt/presentation.xml", presentationXml)
+
+        slides.forEachIndexed { index, slideText ->
+            val slideIdx = index + 1
+            val lines = slideText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val slideXml = buildString {
+                append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+       xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr>
+        <p:cNvPr id="1" name=""/>
+        <p:cNvGrpSpPr/>
+        <p:nvPr/>
+      </p:nvGrpSpPr>
+      <p:grpSpPr>
+        <a:xfrm>
+          <a:off x="0" y="0"/>
+          <a:ext cx="0" cy="0"/>
+          <a:chOff x="0" y="0"/>
+          <a:chExt cx="0" cy="0"/>
+        </a:xfrm>
+      </p:grpSpPr>
+      <p:sp>
+        <p:nvSpPr>
+          <p:cNvPr id="2" name="Slide Text $slideIdx"/>
+          <p:cNvSpPr txBox="1"/>
+          <p:nvPr/>
+        </p:nvSpPr>
+        <p:spPr>
+          <a:xfrm>
+            <a:off x="457200" y="457200"/>
+            <a:ext cx="8229600" cy="5943600"/>
+          </a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:noFill/>
+        </p:spPr>
+        <p:txBody>
+          <a:bodyPr wrap="square" rtlCol="0">
+            <a:spAutoFit/>
+          </a:bodyPr>
+          <a:lstStyle/>""")
+                if (lines.isEmpty()) {
+                    append("<a:p><a:r><a:rPr lang=\"en-US\" sz=\"2000\"/><a:t>Page $slideIdx</a:t></a:r></a:p>")
+                } else {
+                    lines.forEachIndexed { lineIdx, line ->
+                        val clean = escapeXml(line)
+                        val isTitle = lineIdx == 0 && lines.size > 1
+                        val sz = if (isTitle) "2400" else "1600"
+                        val boldAttr = if (isTitle) " b=\"1\"" else ""
+                        append("<a:p><a:r><a:rPr lang=\"en-US\" sz=\"$sz\"$boldAttr/><a:t xml:space=\"preserve\">$clean</a:t></a:r></a:p>")
+                    }
+                }
+                append("""
+        </p:txBody>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr>
+    <a:masterClrMapping/>
+  </p:clrMapOvr>
+</p:sld>""")
+            }
+
+            writeZipEntry(zipOut, "ppt/slides/slide$slideIdx.xml", slideXml)
+        }
+
+        zipOut.close()
+    }
+
+    private fun getExcelColumnName(colIndex: Int): String {
+        var col = colIndex
+        val sb = StringBuilder()
+        while (col >= 0) {
+            sb.append(('A'.code + (col % 26)).toChar())
+            col = (col / 26) - 1
+        }
+        return sb.reverse().toString()
+    }
+
+    private fun escapeXml(text: String): String {
+        return text.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+
+    private fun extractTextPerPage(context: Context, uri: Uri): List<String> {
+        val result = mutableListOf<String>()
+        try {
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                val pdDoc = PDDocument.load(inputStream)
+                val totalPages = pdDoc.numberOfPages
+                val stripper = PDFTextStripper()
+                for (page in 1..totalPages) {
+                    stripper.startPage = page
+                    stripper.endPage = page
+                    val text = stripper.getText(pdDoc)
+                    result.add(text.trim())
+                }
+                pdDoc.close()
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return if (result.isEmpty()) listOf("No text extracted from document") else result
+    }
+
+    private fun writeZipFileEntry(zipOut: ZipOutputStream, entryName: String, file: File) {
+        zipOut.putNextEntry(ZipEntry(entryName))
+        file.inputStream().use { input -> input.copyTo(zipOut) }
+        zipOut.closeEntry()
     }
 
     private fun writeZipEntry(zipOut: ZipOutputStream, entryName: String, content: String) {

@@ -47,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -134,7 +135,31 @@ fun SignPdfWorkflow(
     )
 
     fun createBitmapFromPaths(widthPx: Int = 800, heightPx: Int = 400): Bitmap {
-        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        if (paths.isEmpty()) {
+            return Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        }
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = Float.MIN_VALUE
+        var maxY = Float.MIN_VALUE
+
+        paths.forEach { lp ->
+            val bounds = lp.path.getBounds()
+            if (!bounds.isEmpty) {
+                if (bounds.left < minX) minX = bounds.left
+                if (bounds.top < minY) minY = bounds.top
+                if (bounds.right > maxX) maxX = bounds.right
+                if (bounds.bottom > maxY) maxY = bounds.bottom
+            }
+        }
+
+        val hasValidBounds = minX < maxX && minY < maxY
+        val padding = 24f
+        val w = if (hasValidBounds) ((maxX - minX) + padding * 2).toInt().coerceIn(120, 2000) else widthPx
+        val h = if (hasValidBounds) ((maxY - minY) + padding * 2).toInt().coerceIn(60, 1000) else heightPx
+
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bitmap)
         canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
@@ -143,16 +168,18 @@ fun SignPdfWorkflow(
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            strokeWidth = 10f
+            strokeWidth = 8f
             isAntiAlias = true
+        }
+
+        if (hasValidBounds) {
+            canvas.translate(-minX + padding, -minY + padding)
         }
 
         // Render Compose paths to Android Canvas
         paths.forEach { linePath ->
-            val androidPath = android.graphics.Path()
-            val fillType = linePath.path.fillType
-            // Render path points
-            canvas.drawPath(androidPath, paint)
+            paint.strokeWidth = linePath.strokeWidth.coerceAtLeast(6f)
+            canvas.drawPath(linePath.path.asAndroidPath(), paint)
         }
 
         return bitmap

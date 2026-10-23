@@ -102,7 +102,7 @@ fun ExtractPagesWorkflow(
             isProcessing = true
             val created = PdfService.extractPages(context, sourceUri, pagesToExtract, outputFileName, splitIntoSeparate)
             
-            if (created.isNotEmpty() && destinationUri != null) {
+            if (created.isNotEmpty() && destinationUri != null && !splitIntoSeparate) {
                 val tempFile = File(context.cacheDir, "temp_extract_copy_${System.currentTimeMillis()}.pdf")
                 context.contentResolver.openInputStream(created.first())?.use { input ->
                     tempFile.outputStream().use { out -> input.copyTo(out) }
@@ -317,9 +317,12 @@ fun ExtractPagesWorkflow(
             ) {
                 Button(
                     onClick = {
-                        if (alwaysAskSaveLocation) {
+                        if (alwaysAskSaveLocation && !splitIntoSeparate) {
                             createDocumentLauncher.launch(outputFileName)
                         } else {
+                            if (alwaysAskSaveLocation && splitIntoSeparate) {
+                                Toast.makeText(context, "Saving separate page files to Documents/Lumiqo", Toast.LENGTH_SHORT).show()
+                            }
                             executeExtract(null)
                         }
                     },

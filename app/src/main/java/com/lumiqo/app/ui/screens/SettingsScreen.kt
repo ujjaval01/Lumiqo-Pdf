@@ -6,6 +6,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,15 +29,18 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Brightness7
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PrivacyTip
@@ -71,6 +75,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumiqo.app.data.LumiqoRepository
 import com.lumiqo.app.ui.theme.LumiqoRed
 import kotlin.math.round
@@ -79,7 +84,7 @@ import kotlin.math.round
 fun SettingsScreen(onAboutClick: () -> Unit) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
-    
+
     val currentTheme by LumiqoRepository.themeOption.collectAsState()
     val readingDirection by LumiqoRepository.readingDirection.collectAsState()
     val pageViewOption by LumiqoRepository.pageViewOption.collectAsState()
@@ -107,8 +112,7 @@ fun SettingsScreen(onAboutClick: () -> Unit) {
             }
         }
     }
-    
-    var themeMenu by remember { mutableStateOf(false) }
+
     var langMenu by remember { mutableStateOf(false) }
     var pageViewMenu by remember { mutableStateOf(false) }
     var directionMenu by remember { mutableStateOf(false) }
@@ -133,10 +137,10 @@ fun SettingsScreen(onAboutClick: () -> Unit) {
         Spacer(Modifier.height(20.dp))
 
         SettingsGroup("Display & Personalization") {
-            SettingsRow(Icons.Filled.Palette, "Theme", currentTheme) { themeMenu = true }
-            SettingsDropdownAnchor(themeMenu, { themeMenu = false }, listOf("System", "Light", "Dark")) {
-                LumiqoRepository.setTheme(it); themeMenu = false
-            }
+            ThemeSegmentedRow(
+                currentTheme = currentTheme,
+                onThemeSelected = { LumiqoRepository.setTheme(it) }
+            )
             SettingsDivider()
             SettingsRow(Icons.Filled.Language, "Language", "English") { langMenu = true }
         }
@@ -266,7 +270,7 @@ fun SettingsScreen(onAboutClick: () -> Unit) {
         }
 
         Spacer(Modifier.height(32.dp))
-        
+
         // Reset section
         Button(
             onClick = { Toast.makeText(context, "Settings reset to defaults", Toast.LENGTH_SHORT).show() },
@@ -301,7 +305,7 @@ fun SettingsScreen(onAboutClick: () -> Unit) {
         AlertDialog(
             onDismissRequest = { showHelp = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { 
+            title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(10.dp))
@@ -314,11 +318,11 @@ fun SettingsScreen(onAboutClick: () -> Unit) {
                     HelpItem("Why can't I find my PDF?", "Ensure storage permission is granted to the app in Android Settings.")
                     HelpItem("How do I add favorites?", "Tap the star icon on any file row or while viewing a PDF.")
                     HelpItem("How do I enable dark mode?", "Go to Settings > Display & Personalization > Theme and select 'Dark'.")
-                    
+
                     Spacer(Modifier.height(16.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f))
                     Spacer(Modifier.height(16.dp))
-                    
+
                     Text("App Info", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(8.dp))
                     AppInfoRow("Package", "com.lumiqo.app")
@@ -357,6 +361,124 @@ fun SettingsScreen(onAboutClick: () -> Unit) {
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun ThemeSegmentedRow(
+    currentTheme: String,
+    onThemeSelected: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Palette,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = "Theme",
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f)
+        )
+
+        // 3-Button Segmented Control: Left = Dark, Mid = System, Right = Light
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.clip(RoundedCornerShape(50))
+        ) {
+            Row(
+                modifier = Modifier.padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left Button: Dark
+                ThemeSegmentButton(
+                    label = "Dark",
+                    icon = Icons.Filled.DarkMode,
+                    selected = currentTheme == "Dark",
+                    onClick = { onThemeSelected("Dark") }
+                )
+
+                // Middle Button: System
+                ThemeSegmentButton(
+                    label = "System",
+                    icon = Icons.Filled.BrightnessAuto,
+                    selected = currentTheme == "System",
+                    onClick = { onThemeSelected("System") }
+                )
+
+                // Right Button: Light
+                ThemeSegmentButton(
+                    label = "Light",
+                    icon = Icons.Filled.LightMode,
+                    selected = currentTheme == "Light",
+                    onClick = { onThemeSelected("Light") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSegmentButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        label = "segmentBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "segmentContent"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = bgColor,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = contentColor,
+                fontSize = 12.sp
+            )
+        }
     }
 }
 

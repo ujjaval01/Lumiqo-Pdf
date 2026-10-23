@@ -1,8 +1,13 @@
 package com.lumiqo.app.ui.screens.tools.converters
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,7 +37,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.lumiqo.app.service.PdfConverterEngine
 import com.lumiqo.app.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,7 +56,57 @@ fun PdfToImageWorkflow(
     var quality by remember { mutableFloatStateOf(90f) }
 
     var isProcessing by remember { mutableStateOf(false) }
+    var isSavingToGallery by remember { mutableStateOf(false) }
     var convertedFiles by remember { mutableStateOf<List<File>?>(null) }
+    var totalPages by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(sourceUri) {
+        withContext(Dispatchers.IO) {
+            try {
+                context.contentResolver.openFileDescriptor(sourceUri, "r")?.use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        totalPages = renderer.pageCount
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    fun saveAllToGallery(files: List<File>) {
+        scope.launch {
+            isSavingToGallery = true
+            var savedCount = 0
+            withContext(Dispatchers.IO) {
+                files.forEach { file ->
+                    val mimeType = if (file.name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+                        put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Lumiqo")
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                    }
+                    val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            file.inputStream().use { input -> input.copyTo(out) }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            values.clear()
+                            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                            context.contentResolver.update(uri, values, null, null)
+                        }
+                        savedCount++
+                    }
+                }
+            }
+            isSavingToGallery = false
+            Toast.makeText(context, "Saved $savedCount image(s) to Pictures/Lumiqo", Toast.LENGTH_LONG).show()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -73,10 +130,11 @@ fun PdfToImageWorkflow(
                         onClick = {
                             scope.launch {
                                 isProcessing = true
+                                val pagesToConvert = if (totalPages > 0) (1..totalPages).toList() else (1..50).toList()
                                 val files = PdfConverterEngine.convertPdfToImages(
                                     context = context,
                                     uri = sourceUri,
-                                    selectedPages = (1..50).toList(), // Convert first 50 pages or all
+                                    selectedPages = pagesToConvert,
                                     format = format,
                                     dpi = dpi,
                                     quality = quality.toInt()
@@ -97,7 +155,7 @@ fun PdfToImageWorkflow(
                         if (isProcessing) {
                             CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
                         } else {
-                            Text("Convert Pages to Images", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(if (totalPages > 0) "Convert All $totalPages Pages to Images" else "Convert Pages to Images", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -150,23 +208,42 @@ fun PdfToImageWorkflow(
 
                 Spacer(Modifier.height(16.dp))
 
-                Button(
-                    onClick = {
-                        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                            type = "image/*"
-                            val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
-                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Images"))
-                    },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    shape = RoundedCornerShape(14.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Share All Images", fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = { saveAllToGallery(files) },
+                        modifier = Modifier.weight(1f).height(50.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = LumiqoGreen),
+                        shape = RoundedCornerShape(14.dp),
+                        enabled = !isSavingToGallery
+                    ) {
+                        if (isSavingToGallery) {
+                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
+                        } else {
+                            Text("Save to Gallery", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                type = "image/*"
+                                val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
+                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share Images"))
+                        },
+                        modifier = Modifier.weight(1f).height(50.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         } else {

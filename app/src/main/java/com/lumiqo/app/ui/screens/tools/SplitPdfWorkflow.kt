@@ -88,23 +88,29 @@ fun SplitPdfWorkflow(
         }
     }
 
-    fun executeSplit(destinationUri: Uri? = null) {
-        val rangesToProcess = if (selectedTab == 0) {
+    fun getRangesToProcess(): List<IntRange>? {
+        return if (selectedTab == 0) {
             (0 until totalPages).map { it..it }
         } else {
             val parseResult = PageRangeParser.parseSplitRanges(customRangesText, totalPages)
             if (parseResult.isFailure) {
                 validationError = parseResult.exceptionOrNull()?.message
-                return
+                null
+            } else {
+                validationError = null
+                parseResult.getOrThrow()
             }
-            parseResult.getOrThrow()
         }
+    }
+
+    fun executeSplit(destinationUri: Uri? = null) {
+        val rangesToProcess = getRangesToProcess() ?: return
 
         scope.launch {
             isProcessing = true
             val created = PdfService.splitPdf(context, sourceUri, rangesToProcess, outputBaseName)
             
-            if (created.isNotEmpty() && destinationUri != null) {
+            if (created.isNotEmpty() && destinationUri != null && rangesToProcess.size == 1) {
                 val tempFile = File(context.cacheDir, "temp_split_copy_${System.currentTimeMillis()}.pdf")
                 context.contentResolver.openInputStream(created.first())?.use { input ->
                     tempFile.outputStream().use { output -> input.copyTo(output) }
@@ -294,9 +300,14 @@ fun SplitPdfWorkflow(
             ) {
                 Button(
                     onClick = {
-                        if (alwaysAskSaveLocation) {
+                        val ranges = getRangesToProcess() ?: return@Button
+                        val willProduceMultiple = ranges.size > 1
+                        if (alwaysAskSaveLocation && !willProduceMultiple) {
                             createDocumentLauncher.launch("${outputBaseName}_part_1.pdf")
                         } else {
+                            if (alwaysAskSaveLocation && willProduceMultiple) {
+                                Toast.makeText(context, "Saving split parts to Documents/Lumiqo", Toast.LENGTH_SHORT).show()
+                            }
                             executeSplit(null)
                         }
                     },

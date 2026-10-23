@@ -40,8 +40,16 @@ private enum class LibraryTab { ALL, FOLDERS, FAVORITES, RECENTS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(onFileClick: (String) -> Unit, onAddClick: () -> Unit) {
-    var tab by remember { mutableStateOf(LibraryTab.ALL) }
+fun LibraryScreen(
+    onFileClick: (String) -> Unit,
+    onAddClick: () -> Unit,
+    initialTab: String = "ALL"
+) {
+    var tab by remember(initialTab) {
+        mutableStateOf(
+            if (initialTab == "FAVORITES") LibraryTab.FAVORITES else LibraryTab.ALL
+        )
+    }
     var query by remember { mutableStateOf("") }
     var selectedFile by remember { mutableStateOf<PdfFile?>(null) }
     var renameTarget by remember { mutableStateOf<PdfFile?>(null) }
